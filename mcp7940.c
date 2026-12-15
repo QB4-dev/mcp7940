@@ -57,12 +57,17 @@
 #       define MCP794XX_BIT_PM     (1 << 5)
 #define HOUR12_MASK 0x1f
 #define HOUR24_MASK 0x3f
+#define MINUTES_MASK 0x7f
 
 #define MCP794XX_REG_WDAY   0x03
 #       define MCP794XX_BIT_OSCRUN (1 << 5)
 #       define MCP794XX_BIT_VBATEN (1 << 3)
 #define OSCRUN_MASK 0xdf
 #define VBATEN_MASK 0xf7
+#define WDAY_MASK   0x07
+
+#define MDAY_MASK   0x3f
+#define MONTH_MASK  0x1f
 
 #define MCP794XX_REG_MDAY   0x04
 #define MCP794XX_REG_MONTH  0x05
@@ -182,20 +187,21 @@ esp_err_t mcp7940_get_time(i2c_dev_t *dev, struct tm *time)
     I2C_DEV_CHECK(dev, i2c_dev_read_reg(dev, MCP794XX_REG_SECS, buf, 7));
     I2C_DEV_GIVE_MUTEX(dev);
 
+    /* RTCWKDAY also holds OSCRUN, PWRFAIL and VBATEN, RTCMTH holds LPYR */
     time->tm_sec = bcd2dec(buf[0] & SECONDS_MASK);
-    time->tm_min = bcd2dec(buf[1]);
+    time->tm_min = bcd2dec(buf[1] & MINUTES_MASK);
     if (buf[2] & MCP794XX_BIT_HOUR12)
     {
-        // RTC in 12-hour mode
-        time->tm_hour = bcd2dec(buf[2] & HOUR12_MASK) - 1;
+        // RTC in 12-hour mode: hours 1-12, 12 AM is midnight
+        time->tm_hour = bcd2dec(buf[2] & HOUR12_MASK) % 12;
         if (buf[2] & MCP794XX_BIT_PM)
             time->tm_hour += 12;
     }
     else
         time->tm_hour = bcd2dec(buf[2] & HOUR24_MASK);
-    time->tm_wday = bcd2dec(buf[3]) - 1;
-    time->tm_mday = bcd2dec(buf[4]);
-    time->tm_mon = bcd2dec(buf[5]) - 1;
+    time->tm_wday = bcd2dec(buf[3] & WDAY_MASK) - 1;
+    time->tm_mday = bcd2dec(buf[4] & MDAY_MASK);
+    time->tm_mon = bcd2dec(buf[5] & MONTH_MASK) - 1;
     time->tm_year = bcd2dec(buf[6]) + 100;
 
     return ESP_OK;
@@ -209,6 +215,12 @@ esp_err_t mcp7940_set_time(i2c_dev_t *dev, const struct tm *time)
                        dec2bcd(time->tm_wday + 1),  dec2bcd(time->tm_mday), dec2bcd(time->tm_mon + 1),
                        dec2bcd(time->tm_year - 100)
                      };
+
+    /* The burst write covers RTCSEC.ST and RTCWKDAY.VBATEN: keep the
+     * oscillator running and battery backup enabled (as mcp7940_start()
+     * does), otherwise setting the time stops the clock. */
+    buf[0] |= MCP794XX_BIT_ST;
+    buf[3] |= MCP794XX_BIT_VBATEN;
 
     I2C_DEV_TAKE_MUTEX(dev);
     I2C_DEV_CHECK(dev, i2c_dev_write_reg(dev, MCP794XX_REG_SECS, buf, sizeof(buf)));
